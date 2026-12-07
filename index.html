@@ -203,11 +203,12 @@ details summary{cursor:pointer;font-weight:600;padding:6px 0}
         <button class="btn blue" id="pHint">Hinweis</button>
         <button class="btn" id="pBest">Beste Züge</button>
         <button class="btn" id="pUndo">Zug zurück</button>
+        <button class="btn" id="pResign" hidden>Aufgeben</button>
       </div>
       <div class="card lines" id="pLines" hidden></div>
       <div class="moves" id="pMoves"></div>
       <div id="pReview"></div>
-      <label class="row small"><input type="checkbox" id="pEvalOn" checked> Bewertungsbalken zeigen</label>
+      <label class="row small"><input type="checkbox" id="pEvalOn" checked> Bewertungsbalken zeigen (gegen Stockfish erst nach der Partie)</label>
       <details>
         <summary>Partie oder Stellung laden (PGN/FEN)</summary>
         <div class="list" style="margin-top:6px">
@@ -398,7 +399,7 @@ function boardRender(anim) {
     let inner = '';
     if (x === 0) inner += `<span class="co r">${sq[1]}</span>`;
     if (y === 7) inner += `<span class="co f">${sq[0]}</span>`;
-    const d = B.dots.find(m => m.to === sq); if (d) inner += d.captured ? '<i class="ring"></i>' : '<i class="dot"></i>';
+    const d = B.dots.find(m => m.to === sq); if (d) inner += d.captured || d.alias ? '<i class="ring"></i>' : '<i class="dot"></i>';
     h += `<div class="${cl.join(' ')}" data-sq="${sq}">${inner}</div>`;
   }
   $('sqs').innerHTML = h;
@@ -426,7 +427,12 @@ let drag = null;
 function sqFromEvent(e) { const r = $('board').getBoundingClientRect(); const x = Math.floor((e.clientX - r.left) / r.width * 8), y = Math.floor((e.clientY - r.top) / r.height * 8);
   return x >= 0 && x < 8 && y >= 0 && y < 8 ? xySq(x, y) : null; }
 function canMove(sq) { if (!B.movable || !B.game) return false; const p = B.game.get(sq); return p && p.color === B.game.turn() && (B.movable === 'both' || B.movable === p.color); }
-function select(sq) { B.sel = sq; B.dots = sq ? B.game.moves({ square: sq, verbose: true }) : []; boardRender(); }
+function select(sq) {
+  B.sel = sq; B.dots = sq ? B.game.moves({ square: sq, verbose: true }) : [];
+  // Rochade auch durch Ziehen des Königs auf den Turm
+  for (const m of B.dots.slice()) if (/[kq]/.test(m.flags)) B.dots.push({ ...m, to: (m.flags.includes('k') ? 'h' : 'a') + m.from[1], alias: m.to });
+  boardRender();
+}
 $('board').addEventListener('pointerdown', e => {
   if ($('promo').classList.contains('on')) return;
   const sq = sqFromEvent(e); if (!sq) return;
@@ -452,6 +458,7 @@ $('board').addEventListener('pointerup', endDrag);
 $('board').addEventListener('pointercancel', endDrag);
 async function tryMove(from, to) {
   const opts = B.dots.filter(m => m.from === from && m.to === to); if (!opts.length) return;
+  if (opts[0].alias) to = opts[0].alias;
   let promo;
   if (opts[0].promotion) promo = await askPromo(B.game.turn());
   B.sel = null; B.dots = [];
@@ -485,7 +492,7 @@ function showTab(t) {
   mode = t;
   document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === t));
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + t));
-  $('ebar').classList.toggle('off', !(t === 'play' && $('pEvalOn').checked));
+  updEbar();
   modes[t].show();
   if (location.hash.slice(1) !== t) history.replaceState(null, '', '#' + t);
   save();
@@ -510,6 +517,9 @@ const P = { start: new Chess().fen(), moves: [], view: 0, color: 'w', opp: 'engi
 const pFen = i => i === 0 ? P.start : P.moves[i - 1].after;
 const pGame = () => { const c = new Chess(P.start); for (const m of P.moves) c.move(m.san); return c; };
 const isStdStart = () => P.start === new Chess().fen();
+const pOver = () => P.resigned || new Chess(pFen(P.moves.length)).isGameOver();
+const pLive = () => P.opp === 'engine' && !pOver();
+function updEbar() { $('ebar').classList.toggle('off', !(mode === 'play' && $('pEvalOn').checked && !pLive())); }
 function pUserTurn(fen) { const t = fen.split(' ')[1]; return P.opp === 'none' || t === P.color; }
 modes.play = {
   show() { pRender(true); },
@@ -522,8 +532,9 @@ function pRender(anim) {
   const mv = P.moves[P.view - 1];
   const c = P.cls[P.view - 1];
   if (mode !== 'play') return;
-  setBoard({ fen, game: g, last: mv ? { from: mv.from, to: mv.to } : null, movable: !g.isGameOver() && (P.opp === 'none' || (atEnd && g.turn() === P.color)) ? (P.opp === 'none' ? 'both' : P.color) : null,
-    badge: c && mv ? { sq: mv.to, k: c.k } : null, anim, onMove: pUserMove });
+  setBoard({ fen, game: g, last: mv ? { from: mv.from, to: mv.to } : null, movable: !g.isGameOver() && (P.opp === 'none' || (atEnd && !P.resigned && g.turn() === P.color)) ? (P.opp === 'none' ? 'both' : P.color) : null,
+    badge: c && mv && !pLive() ? { sq: mv.to, k: c.k } : null, anim, onMove: pUserMove });
+  updEbar(); $('pResign').hidden = !pLive();
   const lvl = LEVELS[P.level][0];
   const youTop = B.orient !== P.color;
   if (P.opp === 'engine') { const opp = `<b>Stockfish</b> · ${lvl}`, you = '<b>Du</b>'; who(youTop ? you : opp, youTop ? opp : you); }
@@ -552,7 +563,7 @@ function pMoves() {
     h += `<span class="n">${num0 + i / 2}.</span>`;
     for (const it of [list[i], list[i + 1]]) {
       if (!it) { h += '<span></span>'; continue; }
-      const c = P.cls[it.i];
+      const c = pLive() ? null : P.cls[it.i];
       h += `<button class="mv${P.view === it.i + 1 ? ' cur' : ''}" data-i="${it.i + 1}">${c ? `<i style="background:${CLS[c.k].c}" title="${CLS[c.k].n}"></i>` : ''}${esc(it.m.san)}</button>`;
     }
   }
@@ -561,19 +572,25 @@ function pMoves() {
 }
 $('pMoves').addEventListener('click', e => { const b = e.target.closest('.mv'); if (b) { P.view = +b.dataset.i; pRender(true); } });
 function pFeedback() {
-  const el = $('pFb'); let i = P.view - 1;
+  const el = $('pFb');
+  if (pLive()) {
+    const last = P.moves[P.moves.length - 1];
+    el.innerHTML = `<div class="ic" style="background:var(--acc)">♙</div><div><h3>${P.moves.length ? (last.color === P.color ? 'Stockfish überlegt …' : 'Du bist am Zug') : 'Du spielst ' + (P.color === 'w' ? 'Weiß' : 'Schwarz')}</h3><p>${last && last.color !== P.color ? `Stockfish spielte <b>${esc(last.san)}</b>. ` : ''}Die Bewertung deiner Züge bekommst du nach der Partie im Spielbericht. „Hinweis“ und „Beste Züge“ kannst du jederzeit nutzen.</p></div>`;
+    return;
+  }
+  let i = P.view - 1;
   let reply = '';
-  if (P.opp === 'engine' && i >= 1 && P.moves[i].color !== P.color && P.view === P.moves.length) { reply = `Stockfish antwortete ${esc(P.moves[i].san)}. `; i--; }
+  if (P.opp === 'engine' && !pOver() && i >= 1 && P.moves[i].color !== P.color && P.view === P.moves.length) { reply = `Stockfish antwortete ${esc(P.moves[i].san)}. `; i--; }
   const mv = P.moves[i]; const c = P.cls[i];
   const g = new Chess(pFen(P.view));
-  if (g.isGameOver() && P.view === P.moves.length) {
-    let t = g.isCheckmate() ? (g.turn() === 'w' ? 'Schwarz' : 'Weiß') + ' gewinnt durch Matt' : g.isStalemate() ? 'Patt – Remis' : g.isThreefoldRepetition() ? 'Remis durch Wiederholung' : g.isInsufficientMaterial() ? 'Remis – zu wenig Material' : 'Remis';
-    el.innerHTML = `<div class="ic" style="background:var(--wood)">♚</div><div><h3>${t}</h3><p>Unten siehst du die Auswertung der Partie. Klicke auf einen Zug, um ihn nachzuspielen.</p></div>`; return;
+  if ((g.isGameOver() || P.resigned) && P.view === P.moves.length) {
+    let t = P.resigned ? 'Du hast aufgegeben' : g.isCheckmate() ? (g.turn() === 'w' ? 'Schwarz' : 'Weiß') + ' gewinnt durch Matt' : g.isStalemate() ? 'Patt – Remis' : g.isThreefoldRepetition() ? 'Remis durch Wiederholung' : g.isInsufficientMaterial() ? 'Remis – zu wenig Material' : 'Remis';
+    el.innerHTML = `<div class="ic" style="background:var(--wood)">♚</div><div style="flex:1"><h3>${t}</h3><p>Dein Spielbericht steht unten. Gehe die Partie mit ◀ ▶ durch oder tippe auf einen Zug – zu jedem Zug siehst du die Bewertung und den besseren Zug.</p><div class="row" style="margin-top:8px"><button class="btn blue" id="fbStart">Partie durchgehen</button></div></div>`; return;
   }
   if (!mv) { el.innerHTML = `<div class="ic" style="background:var(--acc)">♙</div><div><h3>${P.opp === 'engine' ? 'Du spielst ' + (P.color === 'w' ? 'Weiß' : 'Schwarz') : 'Analysebrett'}</h3><p>Jeder Zug wird von Stockfish bewertet. „Hinweis“ zeigt dir, welche Figur ziehen sollte, „Beste Züge“ die Top-3-Varianten.</p></div>`; return; }
   if (!c) { el.innerHTML = `<div class="ic" style="background:var(--good)">…</div><div><h3>${esc(mv.san)}</h3><p class="mute">Wird bewertet …</p></div>`; return; }
   const k = CLS[c.k]; const mine = P.opp === 'none' || mv.color === P.color;
-  const canRetry = mine && P.opp === 'engine' && ['inac', 'mist', 'blun'].includes(c.k);
+  const canRetry = false;
   el.innerHTML = `<div class="ic" style="background:${k.c}">${k.i}</div><div style="flex:1"><h3>${esc(mv.san)} ${TITLE[c.k]}</h3><p>${c.why}</p>
     <div class="ev">${reply}Bewertung: ${fmt(c.before)} → ${fmt(c.after)}</div>
     ${canRetry || (c.best && c.k !== 'best' && c.k !== 'book') ? `<div class="row" style="margin-top:8px">${c.best && !['best','book'].includes(c.k) ? '<button class="btn" id="fbShow">Besten Zug zeigen</button>' : ''}${canRetry ? '<button class="btn pri" id="fbRetry">Nochmal versuchen</button>' : ''}</div>` : ''}</div>`;
@@ -581,15 +598,19 @@ function pFeedback() {
   $('fbRetry')?.addEventListener('click', () => pTakeback(i));
 }
 function pReview() {
-  const el = $('pReview'); const n = P.moves.length; if (!n) { el.innerHTML = ''; return; }
+  const el = $('pReview'); const n = P.moves.length; if (!n || pLive()) { el.innerHTML = ''; return; }
   const side = col => { const xs = P.cls.filter((c, i) => c && P.moves[i].color === col); return { acc: xs.length ? xs.reduce((a, c) => a + c.acc, 0) / xs.length : null, cnt: k => xs.filter(c => c.k === k).length }; };
   const w = side('w'), b = side('b');
   const lw = P.opp === 'engine' ? (P.color === 'w' ? 'Du' : 'Stockfish') : 'Weiß', lb = P.opp === 'engine' ? (P.color === 'b' ? 'Du' : 'Stockfish') : 'Schwarz';
   const done = P.cls.filter(Boolean).length;
-  el.innerHTML = `<div class="acc"><div><small>Genauigkeit ${lw}${P.opp === 'engine' ? ' (Weiß)' : ''}</small><strong>${w.acc == null ? '–' : w.acc.toFixed(1)}</strong></div><div><small>Genauigkeit ${lb}${P.opp === 'engine' ? ' (Schwarz)' : ''}</small><strong>${b.acc == null ? '–' : b.acc.toFixed(1)}</strong></div></div>
+  const num0 = +P.start.split(' ')[5] - (P.start.split(' ')[1] === 'b' ? 0.5 : 0);
+  const keys = P.moves.map((m, i) => ({ m, c: P.cls[i], i })).filter(x => x.c && ['inac', 'mist', 'blun'].includes(x.c.k) && (P.opp === 'none' || x.m.color === P.color));
+  el.innerHTML = `<h3 style="font-size:19px;margin-bottom:8px">Spielbericht</h3><div class="acc"><div><small>Genauigkeit ${lw}${P.opp === 'engine' ? ' (Weiß)' : ''}</small><strong>${w.acc == null ? '–' : w.acc.toFixed(1)}</strong></div><div><small>Genauigkeit ${lb}${P.opp === 'engine' ? ' (Schwarz)' : ''}</small><strong>${b.acc == null ? '–' : b.acc.toFixed(1)}</strong></div></div>
   <div class="stats" style="margin-top:10px"><span></span><span class="h">Weiß</span><span class="h">Schwarz</span>
   ${['best', 'exc', 'good', 'book', 'inac', 'mist', 'blun'].map(k => `<span class="k"><i style="background:${CLS[k].c}"></i>${CLS[k].n}</span><span class="v">${w.cnt(k)}</span><span class="v">${b.cnt(k)}</span>`).join('')}</div>
-  ${done < n ? `<p class="small" style="margin-top:8px">${done} von ${n} Zügen bewertet …</p>` : ''}`;
+  ${done < n ? `<div class="prog" style="margin-top:10px"><i style="width:${done / n * 100}%"></i></div><p class="small" style="margin-top:6px">Stockfish analysiert die Partie: ${done} von ${n} Zügen …</p>` : ''}
+  ${keys.length ? `<h3 style="font-size:17px;margin:14px 0 6px">Schlüsselmomente${P.opp === 'engine' ? ' – deine Fehler' : ''}</h3><div class="list">${keys.map(({ m, c, i }) => `<button class="item" data-i="${i + 1}"><i class="side" style="background:${CLS[c.k].c};border:0;border-radius:50%"></i><span class="t">${Math.floor(i / 2) + num0}${m.color === 'w' ? '.' : '…'} ${esc(m.san)}<small>${CLS[c.k].n} · besser war ${esc(c.bestSan)}</small></span></button>`).join('')}</div>` : done === n ? '<p class="small" style="margin-top:10px">Keine Ungenauigkeiten, Fehler oder Patzer – stark gespielt!</p>' : ''}`;
+  el.querySelectorAll('.item').forEach(b => b.onclick = () => { P.view = +b.dataset.i; pRender(true); $('pFb').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
 }
 function pClassifyAll() {
   const gid = P.gid; const sans = [];
@@ -608,7 +629,7 @@ function pUserMove(m) {
   pMaybeEngine();
 }
 async function pMaybeEngine() {
-  if (P.opp !== 'engine') return;
+  if (P.opp !== 'engine' || P.resigned) return;
   const fen = pFen(P.moves.length); const g = new Chess(fen);
   if (g.isGameOver() || g.turn() === P.color) return;
   const gid = P.gid, len = P.moves.length; const L = LEVELS[P.level];
@@ -622,7 +643,7 @@ async function pMaybeEngine() {
 }
 function pTakeback(i) {
   // nimmt eigenen Zug i (und alles danach) zurück
-  engine.clearQueue('play'); P.gid++;
+  engine.clearQueue('play'); P.gid++; P.resigned = false;
   P.moves = P.moves.slice(0, i); P.cls = P.cls.slice(0, i); P.view = P.moves.length;
   pRender(false); save();
   pMaybeEngine();
@@ -644,19 +665,21 @@ $('pHint').addEventListener('click', async () => {
   else { B.arrows = [{ from: r.best.slice(0, 2), to: r.best.slice(2, 4) }]; boardRender(); }
 });
 $('pBest').addEventListener('click', () => { P.showLines = !P.showLines; $('pBest').classList.toggle('blue', P.showLines); $('pLines').hidden = !P.showLines; pRender(false); });
-$('pEvalOn').addEventListener('change', () => $('ebar').classList.toggle('off', !$('pEvalOn').checked));
+$('pEvalOn').addEventListener('change', updEbar);
 $('pColor').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; P.colorPref = b.dataset.c; $('pColor').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); });
 $('pLevel').addEventListener('change', () => { P.level = +$('pLevel').value; save(); if (mode === 'play') pRender(false); });
 $('pOpp').addEventListener('change', () => { P.opp = $('pOpp').value; $('pLevel').disabled = P.opp === 'none'; save(); pRender(false); pMaybeEngine(); });
 function pNew(start) {
   engine.clearQueue('play'); P.gid++;
-  P.start = start || new Chess().fen(); P.moves = []; P.cls = []; P.view = 0;
+  P.start = start || new Chess().fen(); P.moves = []; P.cls = []; P.view = 0; P.resigned = false;
   P.color = P.colorPref === 'r' ? (Math.random() < .5 ? 'w' : 'b') : P.colorPref;
   B.orient = P.opp === 'engine' ? P.color : P.start.split(' ')[1];
   if (mode !== 'play') showTab('play'); else pRender(false);
   save(); pMaybeEngine();
 }
 $('pNew').addEventListener('click', () => pNew());
+$('pResign').addEventListener('click', () => { if (!pLive()) return; engine.clearQueue('play'); P.gid++; P.resigned = true; P.view = P.moves.length; pRender(false); pClassifyAll(); save(); });
+$('pFb').addEventListener('click', e => { if (e.target.id === 'fbStart') { P.view = 1; pRender(true); } });
 $('pLoad').addEventListener('click', () => {
   const txt = $('pPgn').value.trim(); const msg = $('pLoadMsg'); if (!txt) return;
   try {
@@ -665,7 +688,7 @@ $('pLoad').addEventListener('click', () => {
     if (/^[rnbqkpRNBQKP1-8\/]+ [wb] /.test(txt)) { new Chess(txt); start = txt; }
     else { c.loadPgn(txt); const hdr = c.getHeaders(); start = hdr.FEN || new Chess().fen(); }
     P.opp = 'none'; $('pOpp').value = 'none'; $('pLevel').disabled = true;
-    engine.clearQueue('play'); P.gid++; P.start = start; P.cls = []; P.moves = [];
+    engine.clearQueue('play'); P.gid++; P.start = start; P.cls = []; P.moves = []; P.resigned = false;
     if (!start || start === txt) {} else { const g = new Chess(start); for (const m of c.history()) P.moves.push(g.move(m)); }
     P.view = P.moves.length; B.orient = 'w'; pRender(false); pClassifyAll(); save();
     msg.textContent = P.moves.length ? `${P.moves.length} Halbzüge geladen. Die Bewertung läuft im Hintergrund.` : 'Stellung geladen.';
@@ -882,13 +905,13 @@ function eCheck(c, mv) {
 }
 
 /* ---------- Speichern & Start ---------- */
-function snapshot() { return { tab: mode, play: { start: P.start, sans: P.moves.map(m => m.san), color: P.color, opp: P.opp, level: P.level, colorPref: P.colorPref, orient: B.orient } }; }
+function snapshot() { return { tab: mode, play: { start: P.start, sans: P.moves.map(m => m.san), resigned: !!P.resigned, color: P.color, opp: P.opp, level: P.level, colorPref: P.colorPref, orient: B.orient } }; }
 function save() { const s = snapshot(); store.set('state', s); }
 window.claude?.hot?.snapshot?.(() => snapshot());
 function start(data) {
   const s = (data && data.play) ? data : store.get('state', null);
   if (s && s.play) {
-    const q = s.play; Object.assign(P, { start: q.start, color: q.color, opp: q.opp, level: q.level, colorPref: q.colorPref || 'w' });
+    const q = s.play; Object.assign(P, { resigned: !!q.resigned, start: q.start, color: q.color, opp: q.opp, level: q.level, colorPref: q.colorPref || 'w' });
     try { const g = new Chess(P.start); P.moves = q.sans.map(x => g.move(x)); } catch { P.moves = []; }
     P.view = P.moves.length; B.orient = q.orient || P.color;
   } else B.orient = 'w';

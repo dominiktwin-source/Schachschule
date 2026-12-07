@@ -1,5 +1,5 @@
 // Offline-Cache. Programmdateien: erst Netz (für Updates), sonst Cache. Engine & Bilder: erst Cache.
-const V = 'schachschule-v2';
+const V = 'schachschule-v3';
 const FILES = ['./', 'index.html', 'openings.js', 'puzzles.js', 'chess.js', 'pieces.css', 'stockfish.js', 'stockfish.wasm', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 const FRESH = /(\/|index\.html|openings\.js|puzzles\.js|manifest\.webmanifest)$/;
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));

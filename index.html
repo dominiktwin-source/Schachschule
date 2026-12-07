@@ -253,7 +253,7 @@ details summary{cursor:pointer;font-weight:600;padding:6px 0}
     </div>
   </aside>
 </main>
-<p class="foot">Engine: <a href="https://github.com/nmrugg/stockfish.js">Stockfish.js 18</a> (GPLv3). Figuren: cburnett (Colin M. L. Burnett). Fortschritt wird nur in diesem Browser gespeichert.</p>
+<p class="foot">Engine: <a href="https://github.com/nmrugg/stockfish.js">Stockfish.js 18</a> (GPLv3). Figuren: cburnett (Colin M. L. Burnett). Fortschritt wird nur in diesem Browser gespeichert. · Version 3 <button class="btn" id="upd" hidden style="margin-left:8px;min-height:36px;padding:6px 12px">Nach Updates suchen</button></p>
 
 <script type="module">
 import { Chess } from './chess.js';
@@ -949,6 +949,18 @@ async function desktopSetup() {
 }
 desktopSetup();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+/* ---------- Update-Knopf (nur in der installierten Web-App) ---------- */
+if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+  const upd = $('upd'); upd.hidden = false;
+  upd.addEventListener('click', async () => {
+    upd.textContent = 'Lade neueste Version …'; upd.disabled = true;
+    try { const reg = await navigator.serviceWorker.getRegistration(); await reg?.update(); } catch {}
+    try { for (const k of await caches.keys()) await caches.delete(k); } catch {}
+    location.reload();
+  });
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading) { reloading = true; location.reload(); } });
+}
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (modes[h] && h !== mode) showTab(h); });
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? null);
 }
